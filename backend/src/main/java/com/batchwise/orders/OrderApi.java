@@ -27,6 +27,12 @@ class OrderApi {
         return orders.transition(key,id,action);
     }
 
+    @PostMapping("/{id}/shipments")
+    Orders.Result ship(@RequestHeader("Idempotency-Key") @Pattern(regexp="[!-~]{1,128}") String key,
+                       @PathVariable UUID id,@Valid @RequestBody Orders.Manifest input) {
+        return orders.ship(key,id,input);
+    }
+
     @GetMapping("/{id}")
     Map<String,Object> detail(@PathVariable UUID id) { return orders.detail(id); }
 

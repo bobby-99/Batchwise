@@ -27,9 +27,13 @@ class Orders {
 
     record Line(@NotNull UUID productId,@Positive long units) {}
     record Submit(@NotNull UUID sellerId,@NotEmpty @Size(max=100) List<@NotNull @Valid Line> lines) {}
-    record Result(UUID id,String state) {}
+    record Pick(@NotNull UUID batchId,@Positive long units) {}
+    record Manifest(@NotEmpty @Size(max=100) List<@Valid @NotNull Pick> lines) {}
+    record Result(UUID id,String state,UUID shipmentId) {
+        Result(UUID id,String state) { this(id,state,null); }
+    }
     enum Action {
-        cancel("CANCELLED"), reject("REJECTED"), ship("SHIPPED");
+        cancel("CANCELLED"), close("CLOSED"), reject("REJECTED"), ship("SHIPPED");
         final String target;
         Action(String target) { this.target=target; }
     }
@@ -46,7 +50,22 @@ class Orders {
         });
     }
 
+    Result ship(String key,UUID id,Manifest manifest) {
+        return tenants.run(a -> {
+            a.require("SELLER");
+            String lines=manifest==null ? null : json.writeValueAsString(manifest.lines());
+            return once(key,"ship/"+id+(lines==null ? "" : lines),() -> {
+                if (!a.org().equals(read(id,a.org()).get("seller_org_id")))
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+                UUID shipment=UUID.randomUUID();
+                String state=db.queryForObject("select dispatch(?,?,?::jsonb)",String.class,id,shipment,lines);
+                return new Result(id,state,shipment);
+            });
+        });
+    }
+
     Result transition(String key,UUID id,Action action) {
+        if (action==Action.ship) return ship(key,id,null);
         return tenants.run(a -> {
             boolean buyer=action==Action.cancel;
             a.require(buyer ? "BUYER" : "SELLER");
@@ -88,9 +107,13 @@ class Orders {
     Map<String,Object> detail(UUID id) {
         return tenants.run(a -> {
             var order=read(id,a.org());
+            order.put("shipments",db.queryForList("""
+                select s.id,s.sent,l.batch_id,l.units from shipment s join shipment_line l on l.shipment_id=s.id
+                where s.order_id=? order by s.sent,l.batch_id
+                """,id));
             order.put("lines",db.queryForList("select product_id,units from order_line where order_id=? order by product_id",id));
             if (a.org().equals(order.get("seller_org_id")))
-                order.put("allocations",db.queryForList("select batch_id,units from allocation where order_id=? order by batch_id",id));
+                order.put("allocations",db.queryForList("select batch_id,units,shipped from allocation where order_id=? order by batch_id",id));
             return order;
         });
     }

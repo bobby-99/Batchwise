@@ -1,6 +1,6 @@
 # Batchwise engineering rules
 
-Read docs/PLAN.md before changing a workflow. Ask the client before deciding risky business rules. Record minor assumptions there. Keep commits small and runnable. Report unfinished work and actual test results. Never weaken, disable or skip a test for a green build. Never commit credentials, real data or placeholder implementations.
+Read docs/PLAN.md before changing a workflow. This portfolio project has no client and uses fake data only. Ask the project owner before deciding risky business rules. Record minor assumptions there. Keep commits small and runnable. Report unfinished work and actual test results. Never weaken, disable or skip a test for a green build. Never commit credentials, real data or placeholder implementations.
 
 * Use Java 21, Spring Boot, constructor injection, JDBC and versioned Flyway migrations. Never edit a released migration. Keep HTTP contracts in docs/openapi.yaml.
 * PostgreSQL alone determines stock. Use whole units (bigint), decimal money with explicit currency, UTC instants and Asia/Kolkata business dates. No floating point for quantity or price.

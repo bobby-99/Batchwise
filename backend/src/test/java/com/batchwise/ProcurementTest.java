@@ -140,6 +140,38 @@ class ProcurementTest {
 
     long count(String sql,Object... args) { return admin.queryForObject(sql,Long.class,args); }
 
+    String pick(UUID lot,int units) {
+        return json.writeValueAsString(Map.of("lines",List.of(Map.of("batchId",lot,"units",units))));
+    }
+
+    @Test void concurrentDispatch() throws Exception {
+        UUID sku=product(),batch=lot(sku,5,"ACTIVE",8);
+        String id=field(expect(200,api(buy,"/orders","split",body(sku,8))),"id");
+        String path="/orders/"+id+"/shipments";
+        expect(404,api(stranger,path,"other",pick(batch,3)));
+        var start=new CyclicBarrier(8);
+        try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<Integer>> results=new ArrayList<>();
+            for(int i=0;i<8;i++) results.add(pool.submit(()->{
+                start.await();
+                return api(sell,path,UUID.randomUUID().toString(),pick(batch,3)).statusCode();
+            }));
+            int success=0;
+            for(var f:results) {
+                int code=f.get();
+                if(code==200) success++;
+                else assertEquals(409,code);
+            }
+            assertEquals(2,success);
+        }
+        assertEquals(6,count("select sum(units) from shipment_line where batch_id=?",batch));
+        admin.update("update purchase_order set deadline=now() where id=?",UUID.fromString(id));
+        expect(404,api(stranger,"/orders/"+id+"/close","foreign",""));
+        expect(200,api(sell,"/orders/"+id+"/close","close",""));
+        assertEquals(0,count("select reserved from batch where id=?",batch));
+        assertEquals(2,count("select on_hand from batch where id=?",batch));
+    }
+
     @Test void lastFifty() throws Exception {
         UUID sku=product(),id=lot(sku,2,"ACTIVE",50);
         var results=race(100,i->"race"+i,body(sku,1));
@@ -211,7 +243,7 @@ class ProcurementTest {
             sql.queryForObject("select set_config('bw.cap',?,true)",String.class,cap);
             assertEquals(other,sql.queryForObject("select tenant()",UUID.class));
             assertFalse(sql.queryForObject("select rolsuper or rolbypassrls from pg_roles where rolname=current_user",Boolean.class));
-            for (String table:List.of("batch","ledger","purchase_order","allocation","order_line","request_key"))
+            for (String table:List.of("batch","ledger","purchase_order","allocation","order_line","request_key","shipment","shipment_line"))
                 assertEquals(0,sql.queryForObject("select count(*) from "+table,Integer.class));
             assertEquals(0,sql.update("update request_key set result='bad' where key='private'"));
             assertThrows(org.springframework.dao.DataAccessException.class,
