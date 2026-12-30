@@ -1,0 +1,267 @@
+package com.batchwise;
+
+import java.net.URI;
+import java.net.http.*;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.IntFunction;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.test.context.*;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.json.JsonMapper;
+
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT)
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class ProcurementTest {
+    static final PostgreSQLContainer pg=new PostgreSQLContainer("postgres:18-alpine");
+    static final String password=UUID.randomUUID().toString();
+    static final JsonMapper json=new JsonMapper();
+    static final HttpClient http=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+    static JdbcTemplate admin;
+    @LocalServerPort int port;
+    UUID seller,other,buyer;
+    String buy,sell,stranger,outsider;
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry props) {
+        pg.start();
+        admin=new JdbcTemplate(new DriverManagerDataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()));
+        for (String role:List.of("bw_app","bw_auth"))
+            admin.execute("create role "+role+" login password '"+password+"'");
+        props.add("DB_URL",pg::getJdbcUrl);
+        props.add("MIGRATOR",pg::getUsername);
+        props.add("MIGRATOR_PASSWORD",pg::getPassword);
+        props.add("APP_PASSWORD",()->password);
+        props.add("AUTH_PASSWORD",()->password);
+        props.add("JWT_KEY",()->Base64.getEncoder().encodeToString(password.getBytes()));
+    }
+
+    @BeforeAll
+    void setup() throws Exception {
+        String hash=new BCryptPasswordEncoder(4).encode(password);
+        buyer=account("one","BUYER",hash);
+        seller=account("two","SELLER",hash);
+        other=account("three","SELLER",hash);
+        account("four","BUYER",hash);
+        buy=token(login("one"));
+        sell=token(login("two"));
+        stranger=token(login("three"));
+        outsider=token(login("four"));
+    }
+
+    UUID account(String name,String role,String hash) {
+        UUID id=UUID.randomUUID();
+        admin.update("insert into org values(?,?,?)",id,name,role.equals("BUYER")?"PHARMACY":"DISTRIBUTOR");
+        admin.update("insert into account values(?,?,?,?,?)",UUID.randomUUID(),id,name+"@fake.test",hash,role);
+        return id;
+    }
+
+    HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:"+port+path)).timeout(Duration.ofSeconds(60));
+    }
+
+    HttpResponse<String> send(HttpRequest.Builder req) throws Exception {
+        return http.send(req.build(),HttpResponse.BodyHandlers.ofString());
+    }
+
+    String expect(int code,HttpResponse<String> r) {
+        assertEquals(code,r.statusCode(),r.body());
+        return r.body();
+    }
+
+    String field(String data,String name) { return json.readTree(data).get(name).asString(); }
+    String token(HttpResponse<String> r) { return field(expect(200,r),"accessToken"); }
+    String cookie(HttpResponse<String> r,String name) {
+        return r.headers().allValues("Set-Cookie").stream().filter(s->s.startsWith(name+"="))
+            .findFirst().orElseThrow().split(";")[0];
+    }
+
+    HttpResponse<String> auth(String path,String body,String refresh) throws Exception {
+        var csrf=send(request("/auth/csrf"));
+        return send(request("/auth/"+path).header("Cookie",cookie(csrf,"XSRF-TOKEN")+"; "+refresh)
+            .header("X-XSRF-TOKEN",field(expect(200,csrf),"token")).header("Content-Type","application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body)));
+    }
+
+    HttpResponse<String> login(String name) throws Exception {
+        return auth("login",json.writeValueAsString(Map.of("email",name+"@fake.test","password",password)),"");
+    }
+
+    HttpResponse<String> api(String jwt,String path,String key,String body) throws Exception {
+        var req=request(path).header("Authorization","Bearer "+jwt);
+        if (key!=null) req.header("Idempotency-Key",key);
+        if (body!=null) req.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(body));
+        return send(req);
+    }
+
+    UUID product() {
+        UUID sku=UUID.randomUUID();
+        admin.update("insert into product values(?,'Fake')",sku);
+        return sku;
+    }
+
+    UUID lot(UUID sku,int days,String status,int units) {
+        UUID id=UUID.randomUUID();
+        admin.update("""
+            insert into batch(id,owner_id,product_id,number,expiry,status,on_hand)
+            values(?,?,?,?,(now() at time zone 'Asia/Kolkata')::date+?,?,?)
+            """,id,seller,sku,id.toString(),days,status,units);
+        return id;
+    }
+
+    String body(UUID sku,int units) {
+        return json.writeValueAsString(Map.of("sellerId",seller,"lines",List.of(Map.of("productId",sku,"units",units))));
+    }
+
+    List<HttpResponse<String>> race(int n,IntFunction<String> keys,String body) throws Exception {
+        var ready=new CountDownLatch(n);
+        try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<HttpResponse<String>>> calls=new ArrayList<>();
+            for (int i=0;i<n;i++) {
+                String key=keys.apply(i);
+                calls.add(pool.submit(()->{
+                    ready.countDown();
+                    assertTrue(ready.await(30,TimeUnit.SECONDS));
+                    return api(buy,"/orders",key,body);
+                }));
+            }
+            List<HttpResponse<String>> results=new ArrayList<>();
+            for (var call:calls) results.add(call.get());
+            return results;
+        }
+    }
+
+    long count(String sql,Object... args) { return admin.queryForObject(sql,Long.class,args); }
+
+    @Test void lastFifty() throws Exception {
+        UUID sku=product(),id=lot(sku,2,"ACTIVE",50);
+        var results=race(100,i->"race"+i,body(sku,1));
+        assertEquals(50,results.stream().filter(r->r.statusCode()==200).count());
+        assertEquals(50,results.stream().filter(r->r.statusCode()==409).count());
+        assertEquals(50,count("select reserved from batch where id=?",id));
+        assertEquals(50,count("select sum(reserved_delta) from ledger where batch_id=?",id));
+        assertEquals(50,count("select count(*) from order_line where product_id=?",sku));
+    }
+
+    @Test void retries() throws Exception {
+        UUID sku=product(),id=lot(sku,5,"ACTIVE",100);
+        var results=race(24,i->"same",body(sku,2));
+        String first=expect(200,results.getFirst());
+        for(var result:results) assertEquals(first,expect(200,result));
+        assertEquals(first,expect(200,api(buy,"/orders","same",body(sku,2))));
+        expect(409,api(buy,"/orders","same",body(sku,1)));
+        assertEquals(2,count("select reserved from batch where id=?",id));
+        assertEquals(1,count("select count(*) from order_line where product_id=?",sku));
+    }
+
+    @Test void rollback() throws Exception {
+        UUID sku=product(),id=lot(sku,2,"ACTIVE",1);
+        long orders=count("select count(*) from purchase_order");
+        expect(409,api(buy,"/orders","short",body(sku,2)));
+        assertEquals(orders,count("select count(*) from purchase_order"));
+        assertEquals(0,count("select count(*) from request_key where key='short'"));
+        assertEquals(0,count("select reserved from batch where id=?",id));
+        assertEquals(1,count("select count(*) from ledger where batch_id=?",id));
+        assertEquals(0,count("select count(*) from allocation where batch_id=?",id));
+        expect(200,api(buy,"/orders","short",body(sku,1)));
+    }
+
+    @Test void fefoAndShipment() throws Exception {
+        UUID sku=product();
+        lot(sku,-1,"ACTIVE",20);
+        lot(sku,1,"QUARANTINED",20);
+        lot(sku,2,"RECALLED",20);
+        UUID later=lot(sku,10,"ACTIVE",6),early=lot(sku,4,"ACTIVE",3);
+        String order=field(expect(200,api(buy,"/orders","pick",body(sku,4))),"id");
+        assertEquals(3,count("select reserved from batch where id=?",early));
+        assertEquals(1,count("select reserved from batch where id=?",later));
+        String path="/orders/"+order+"/ship";
+        expect(403,api(buy,path,"wrong",""));
+        String result=expect(200,api(sell,path,"send",""));
+        assertEquals(result,expect(200,api(sell,path,"send","")));
+        expect(409,api(sell,path,"again",""));
+        expect(409,api(buy,"/orders/"+order+"/cancel","late",""));
+        assertEquals(0,count("select on_hand from batch where id=?",early));
+        assertEquals(5,count("select on_hand from batch where id=?",later));
+        assertEquals(0,count("select reserved from batch where id=?",later));
+    }
+
+    @Test void isolation() throws Exception {
+        UUID sku=product(),lot=lot(sku,3,"ACTIVE",4);
+        String order=field(expect(200,api(buy,"/orders","private",body(sku,1))),"id");
+        String path="/orders/"+order;
+        expect(404,api(outsider,path,null,null));
+        expect(404,api(outsider,path+"/cancel","intrude",""));
+        expect(404,api(stranger,path+"/ship","intrude",""));
+        assertFalse(expect(200,api(buy,path,null,null)).contains("allocations"));
+        assertTrue(expect(200,api(sell,path,null,null)).contains(lot.toString()));
+        assertEquals("[]",expect(200,api(stranger,"/batches",null,null)));
+        expect(409,api(stranger,"/batches/"+lot+"/RECALLED",null,""));
+        String cap=field(new String(Base64.getUrlDecoder().decode(stranger.split("[.]")[1])),"cap");
+        try (var conn=java.sql.DriverManager.getConnection(pg.getJdbcUrl(),"bw_app",password)) {
+            conn.setAutoCommit(false);
+            var sql=new JdbcTemplate(new org.springframework.jdbc.datasource.SingleConnectionDataSource(conn,true));
+            sql.queryForObject("select set_config('bw.cap',?,true)",String.class,cap);
+            assertEquals(other,sql.queryForObject("select tenant()",UUID.class));
+            assertFalse(sql.queryForObject("select rolsuper or rolbypassrls from pg_roles where rolname=current_user",Boolean.class));
+            for (String table:List.of("batch","ledger","purchase_order","allocation","order_line","request_key"))
+                assertEquals(0,sql.queryForObject("select count(*) from "+table,Integer.class));
+            assertEquals(0,sql.update("update request_key set result='bad' where key='private'"));
+            assertThrows(org.springframework.dao.DataAccessException.class,
+                ()->sql.update("update batch set reserved=0 where id=?",lot));
+            conn.rollback();
+            assertNull(sql.queryForObject("select tenant()",UUID.class));
+            assertEquals(0,sql.queryForObject("select count(*) from batch",Integer.class));
+        }
+        assertEquals(1,count("select reserved from batch where id=?",lot));
+        expect(200,api(buy,path+"/cancel","release",""));
+        assertEquals(0,count("select reserved from batch where id=?",lot));
+    }
+
+    @Test void replayRevokesFamily() throws Exception {
+        var login=login("one");
+        String first=cookie(login,"refresh");
+        assertTrue(login.headers().allValues("Set-Cookie").stream().anyMatch(c->c.contains("HttpOnly")&&c.startsWith("refresh=")));
+        expect(403,send(request("/auth/refresh").header("Cookie",first).POST(HttpRequest.BodyPublishers.noBody())));
+        var second=auth("refresh","",first);
+        String jwt=token(second);
+        expect(200,api(jwt,"/me",null,null));
+        expect(401,auth("refresh","",first));
+        expect(401,auth("refresh","",cookie(second,"refresh")));
+        expect(401,api(jwt,"/me",null,null));
+    }
+
+    @Test void expiration() throws Exception {
+        UUID sku=product(),lot=lot(sku,5,"ACTIVE",1);
+        UUID order=UUID.fromString(field(expect(200,api(buy,"/orders","hold",body(sku,1))),"id"));
+        admin.update("update purchase_order set deadline=now()-interval '1 second' where id=?",order);
+        expect(409,api(sell,"/orders/"+order+"/ship","overdue",""));
+        admin.queryForObject("select expire_one()",Boolean.class);
+        assertEquals("EXPIRED",admin.queryForObject("select state from purchase_order where id=?",String.class,order));
+        assertEquals(0,count("select reserved from batch where id=?",lot));
+    }
+
+    @Test void receiptRecallAndValidation() throws Exception {
+        UUID sku=product();
+        String receipt=json.writeValueAsString(Map.of("productId",sku,"number","Demo","expiry","2099-01-01","units",6));
+        expect(403,api(buy,"/batches",null,receipt));
+        String lot=field(expect(200,api(sell,"/batches",null,receipt)),"id");
+        var invalid=api(buy,"/orders","invalid",body(sku,0));
+        expect(400,invalid);
+        assertTrue(invalid.headers().firstValue("Content-Type").orElseThrow().contains("application/problem+json"));
+        expect(400,api(buy,"/orders","decimal",body(sku,1).replace("\"units\":1","\"units\":1.2")));
+        expect(400,api(buy,"/orders",null,body(sku,1)));
+        String order=field(expect(200,api(buy,"/orders","valid",body(sku,1))),"id");
+        expect(200,api(sell,"/batches/"+lot+"/RECALLED",null,""));
+        expect(409,api(sell,"/batches/"+lot+"/ACTIVE",null,""));
+        expect(409,api(sell,"/orders/"+order+"/ship","unsafe",""));
+        expect(200,api(sell,"/orders/"+order+"/reject","decline",""));
+    }
+}
