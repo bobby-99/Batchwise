@@ -50,6 +50,18 @@ class Orders {
         });
     }
 
+    Result receive(String key, UUID id, UUID sid) {
+        return tenants.run(a -> {
+            a.require("BUYER");
+            return once(key,"receive/"+id+"/"+sid,() -> {
+                if(!a.org().equals(read(id,a.org()).get("buyer_org_id")))
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+                db.queryForObject("select confirm_receipt(?,?)",Object.class,id,sid);
+                return new Result(id,"RECEIVED",sid);
+            });
+        });
+    }
+
     Result ship(String key,UUID id,Manifest manifest) {
         return tenants.run(a -> {
             a.require("SELLER");
@@ -108,7 +120,7 @@ class Orders {
         return tenants.run(a -> {
             var order=read(id,a.org());
             order.put("shipments",db.queryForList("""
-                select s.id,s.sent,l.batch_id,l.units from shipment s join shipment_line l on l.shipment_id=s.id
+                select s.id,s.sent,s.received,l.batch_id,l.units from shipment s join shipment_line l on l.shipment_id=s.id
                 where s.order_id=? order by s.sent,l.batch_id
                 """,id));
             order.put("lines",db.queryForList("select product_id,units from order_line where order_id=? order by product_id",id));

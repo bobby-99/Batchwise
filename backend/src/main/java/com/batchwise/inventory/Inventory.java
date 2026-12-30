@@ -33,7 +33,7 @@ class Inventory {
             case "/products" -> db.queryForList("select * from product order by id limit ? offset ?",size,(long)page*size);
             case "/distributors" -> db.queryForList("select * from distributors order by id limit ? offset ?",size,(long)page*size);
             default -> db.queryForList("""
-                select id,product_id,number,expiry::text,status,on_hand,reserved from batch
+                select id,source_batch_id,product_id,number,expiry::text,status,on_hand,reserved from batch
                 where owner_id=? order by product_id,expiry,id limit ? offset ?
                 """,a.org(),size,(long)page*size);
         });

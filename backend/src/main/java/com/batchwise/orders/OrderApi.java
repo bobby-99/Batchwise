@@ -33,6 +33,14 @@ class OrderApi {
         return orders.ship(key,id,input);
     }
 
+    @PostMapping("/{id}/shipments/{sid}/receive")
+    Orders.Result receive(@RequestHeader("Idempotency-Key") @Pattern(regexp="[!-~]{1,128}") String key,
+                          @PathVariable UUID id,@PathVariable UUID sid,
+                          @RequestBody(required=false) byte[] body) {
+        if(body!=null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return orders.receive(key,id,sid);
+    }
+
     @GetMapping("/{id}")
     Map<String,Object> detail(@PathVariable UUID id) { return orders.detail(id); }
 

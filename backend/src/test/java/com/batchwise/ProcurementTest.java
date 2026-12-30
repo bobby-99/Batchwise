@@ -172,6 +172,25 @@ class ProcurementTest {
         assertEquals(2,count("select on_hand from batch where id=?",batch));
     }
 
+    @Test void receiveOnce() throws Exception {
+        UUID sku=product(),batch=lot(sku,3,"ACTIVE",4);
+        String order=field(expect(200,api(buy,"/orders","goods",body(sku,4))),"id");
+        String path="/orders/"+order+"/shipments";
+        for(int i=0;i<2;i++) {
+            String sid=field(expect(200,api(sell,path,"goods"+i,pick(batch,2))),"shipmentId");
+            String endpoint=path+"/"+sid+"/receive";
+            expect(404,api(outsider,endpoint,"wrong"+i,""));
+            expect(403,api(sell,endpoint,"supplier"+i,""));
+            String result=expect(200,api(buy,endpoint,"confirm"+i,""));
+            assertEquals(result,expect(200,api(buy,endpoint,"confirm"+i,"")));
+            expect(409,api(buy,endpoint,"duplicate"+i,""));
+        }
+        assertEquals(4,count("""
+            select d.on_hand from batch d join batch s on s.id=d.source_batch_id
+            where d.owner_id=? and s.id=? and d.expiry=s.expiry and d.number=s.number
+            """,buyer,batch));
+    }
+
     @Test void lastFifty() throws Exception {
         UUID sku=product(),id=lot(sku,2,"ACTIVE",50);
         var results=race(100,i->"race"+i,body(sku,1));
