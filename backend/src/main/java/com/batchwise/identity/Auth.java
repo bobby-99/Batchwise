@@ -101,7 +101,7 @@ class Auth {
             db.update("insert into session_family(id,account_id,capability,deadline) values(?,?,?,now()+interval '7 days')",
                 family,user,digest(cap));
         } else {
-            db.update("update session_family set capability=? where id=?",digest(cap),family);
+            db.update("update session_family set capability=?,access_until=now()+interval '5 minutes' where id=?",digest(cap),family);
         }
         db.update("insert into refresh_token(digest,family) values(?,?)",digest(refresh),family);
         var now = Instant.now();
@@ -133,3 +133,4 @@ class Auth {
         return new ResponseStatusException(HttpStatus.UNAUTHORIZED);
     }
 }
+

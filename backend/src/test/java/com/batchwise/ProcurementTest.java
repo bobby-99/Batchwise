@@ -264,4 +264,35 @@ class ProcurementTest {
         expect(409,api(sell,"/orders/"+order+"/ship","unsafe",""));
         expect(200,api(sell,"/orders/"+order+"/reject","decline",""));
     }
+
+    @Test void lateFailureRollsBackEveryWrite() throws Exception {
+        UUID sku=product(),lot=lot(sku,5,"ACTIVE",2);
+        long before=count("select count(*) from purchase_order");
+        admin.execute("""
+            create function fail_after_reservation() returns trigger language plpgsql as $$
+            begin raise exception 'injected late failure'; end $$;
+            create trigger fail_result before update on request_key
+              for each row when (new.key='inject') execute function fail_after_reservation()
+            """);
+        try {
+            expect(500,api(buy,"/orders","inject",body(sku,2)));
+            assertEquals(before,count("select count(*) from purchase_order"));
+            assertEquals(0,count("select count(*) from order_line where product_id=?",sku));
+            assertEquals(0,count("select count(*) from allocation where batch_id=?",lot));
+            assertEquals(0,count("select count(*) from request_key where key='inject'"));
+            assertEquals(1,count("select count(*) from ledger where batch_id=?",lot));
+            assertEquals(0,count("select reserved from batch where id=?",lot));
+        } finally {
+            admin.execute("drop trigger fail_result on request_key; drop function fail_after_reservation()");
+        }
+        expect(200,api(buy,"/orders","inject",body(sku,2)));
+    }
+
+    @Test void expiredCapabilityCannotReadStock() throws Exception {
+        String jwt=token(login("two"));
+        String cap=field(new String(Base64.getUrlDecoder().decode(jwt.split("[.]")[1])),"cap");
+        expect(200,api(jwt,"/batches",null,null));
+        assertEquals(1,admin.update("update session_family set access_until=now() where capability=sha256(convert_to(?, 'UTF8'))",cap));
+        expect(401,api(jwt,"/batches",null,null));
+    }
 }
