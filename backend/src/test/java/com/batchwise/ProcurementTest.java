@@ -220,6 +220,8 @@ class ProcurementTest {
                 String ack="/recalls/"+batch+"/acknowledge";
                 expect(404,api(outsider,ack,null,""));
                 expect(200,api(buy,ack,null,""));
+                expect(200,api(buy,ack,null,""));
+                assertEquals(1,count("select count(*) from outbox where subject=? and kind='recall.acknowledged'",batch));
                 assertEquals(1,count("select count(*) from recall_recipient where batch_id=? and acknowledged is not null",batch));
                 expect(200,api(buy,"/orders/"+id+"/cancel","drop"+i,""));
             }
@@ -301,6 +303,59 @@ class ProcurementTest {
         assertFalse(expect(200,api(token(auth("demo/SELLER","","")),"/me",null,null)).contains(demoSeller));
         for(int i=0;i<16;i++) expect(200,auth("demo/BUYER","",""));
         expect(429,auth("demo/BUYER","",""));
+    }
+
+    @Test void functionAndTableGrants() {
+        Map<String,Set<String>> permissions=Map.of(
+            "bw_app",Set.of("identity_info","tenant","directory","receive","mark","reserve","finish",
+                "expire_one","dispatch","confirm_receipt","acknowledge","recall_flag","is_demo","reset_demo"),
+            "bw_auth",Set.of("demo_account"),
+            "bw_publisher",Set.of("confirmed","claim_events","lag_seconds"),
+            "bw_consumer",Set.of("deliver"));
+        for(var role:permissions.entrySet()) {
+            var names=admin.queryForList("""
+                select p.proname from pg_proc p where p.pronamespace='public'::regnamespace
+                and p.prosecdef and has_function_privilege(?,p.oid,'execute')
+                """,String.class,role.getKey());
+            assertEquals(role.getValue(),new HashSet<>(names),role.getKey());
+            for(String table:List.of("shipment","shipment_line","recall_recipient","notification",
+                                      "outbox","audit_log","demo_scenario")) {
+                assertFalse(admin.queryForObject("select has_table_privilege(?,?,'insert,update,delete,truncate')",
+                        Boolean.class,role.getKey(),table));
+                boolean visible=role.getKey().equals("bw_app") &&
+                    Set.of("shipment","shipment_line","recall_recipient","notification").contains(table);
+                assertEquals(visible,admin.queryForObject("select has_table_privilege(?,?,'select')",
+                    Boolean.class,role.getKey(),table));
+            }
+        }
+        assertEquals(0,count("""
+            select count(*) from pg_proc where pronamespace='public'::regnamespace and prosecdef
+            and not coalesce(proconfig @> array['search_path=pg_catalog, public, pg_temp'],false)
+            """));
+    }
+
+    @Test void foreignCommandsDeniedInSql() throws Exception {
+        UUID sku=product(),batch=lot(sku,10,"ACTIVE",3);
+        String id=field(expect(200,api(buy,"/orders","intrusion",body(sku,3))),"id");
+        String sid=field(expect(200,api(sell,"/orders/"+id+"/shipments","intrusion",pick(batch,1))),"shipmentId");
+        for(String jwt:List.of(outsider,stranger)) {
+            String cap=field(new String(Base64.getUrlDecoder().decode(jwt.split("[.]")[1])),"cap");
+            try(var conn=java.sql.DriverManager.getConnection(pg.getJdbcUrl(),"bw_app",password)) {
+                conn.setAutoCommit(false);
+                var db=new JdbcTemplate(new org.springframework.jdbc.datasource.SingleConnectionDataSource(conn,true));
+                for(String command:List.of("dispatch('"+id+"',gen_random_uuid(),null)",
+                    "confirm_receipt('"+id+"','"+sid+"')","finish('"+id+"','CANCELLED')",
+                    "mark('"+batch+"','RECALLED')","acknowledge('"+batch+"')","reset_demo()")) {
+                    db.queryForObject("select set_config('bw.cap',?,true)",String.class,cap);
+                    assertEquals(0,db.queryForObject("select count(*) from shipment where id=?",Integer.class,UUID.fromString(sid)));
+                    assertEquals(0,db.queryForObject("select count(*) from shipment_line where shipment_id=?",Integer.class,UUID.fromString(sid)));
+                    assertThrows(org.springframework.dao.DataAccessException.class,()->db.execute("select "+command));
+                    conn.rollback();
+                }
+            }
+        }
+        assertEquals(2,count("select reserved from batch where id=?",batch));
+        assertEquals(0,count("select count(*) from batch where source_batch_id=?",batch));
     }
 
     @Test void lastFifty() throws Exception {

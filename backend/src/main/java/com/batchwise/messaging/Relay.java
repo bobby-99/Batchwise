@@ -59,7 +59,9 @@ public class Relay {
         listener.basicQos(1);
         listener.confirmSelect();
         Channel channel=listener;
-        channel.basicConsume(QUEUE,false,(tag,delivery)->consume(channel,delivery),tag->channel.abort());
+        AtomicBoolean deadReturned=new AtomicBoolean();
+        channel.addReturnListener(message -> deadReturned.set(true));
+        channel.basicConsume(QUEUE,false,(tag,delivery)->consume(channel,delivery,deadReturned),tag->channel.abort());
     }
 
     @Scheduled(fixedDelay=60000)
@@ -67,6 +69,7 @@ public class Relay {
         try {
             connect();
             deadLetters=sender.messageCount(DEAD);
+            if(deadLetters+sender.messageCount(QUEUE)>=900) return;
             for(var row:publisher.queryForList("select * from claim_events()")) {
                 UUID id=(UUID)row.get("event_id");
                 String envelope=row.get("event_version")+":"+id;
@@ -83,7 +86,7 @@ public class Relay {
         }
     }
 
-    private void consume(Channel channel,Delivery delivery) throws IOException {
+    private void consume(Channel channel,Delivery delivery,AtomicBoolean deadReturned) throws IOException {
         long tag=delivery.getEnvelope().getDeliveryTag();
         for(int attempt=1;attempt<=3;attempt++) {
             try {
@@ -96,9 +99,10 @@ public class Relay {
             }
         }
         try {
-            channel.queueDeclarePassive(DEAD);
-            channel.basicPublish("",DEAD,MessageProperties.PERSISTENT_TEXT_PLAIN,delivery.getBody());
+            deadReturned.set(false);
+            channel.basicPublish("",DEAD,true,MessageProperties.PERSISTENT_TEXT_PLAIN,delivery.getBody());
             channel.waitForConfirmsOrDie(5000);
+            if(deadReturned.get()) throw new IOException("Dead letter queue unavailable");
             channel.basicAck(tag,false);
         } catch(Exception failure) {
             channel.abort();
