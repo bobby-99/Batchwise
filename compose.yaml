@@ -33,6 +33,7 @@ services:
     ports: ["127.0.0.1:${LOCAL_PORT:-8080}:8080"]
     environment:
       DEMO_ENABLED: ${DEMO_ENABLED:-false}
+      PROXY_SECRET: ${PROXY_SECRET:-}
       BROKER_ENABLED: "true"
       AMQP_URL: amqp://worker:${RABBIT_PASSWORD}@broker:5672
       PUBLISHER_PASSWORD: ${PUBLISHER_PASSWORD}
@@ -58,7 +59,7 @@ services:
     command:
       - |
         for i in $$(seq 1 90); do
-          if psql -h db -U postgres -d batchwise -Atc "select to_regclass('public.allocation') is not null" | grep -qx t; then
+          if psql -h db -U postgres -d batchwise -Atc "select to_regclass('public.challenge_run') is not null" | grep -qx t; then
             exec psql -h db -U postgres -d batchwise -v ON_ERROR_STOP=1 -f /seed.sql
           fi
           sleep 2

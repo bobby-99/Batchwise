@@ -22,6 +22,15 @@ class Inventory {
                    @NotNull LocalDate expiry,@Positive long units) {}
     enum Status { ACTIVE, QUARANTINED, RECALLED }
 
+    @GetMapping("/audit")
+    List<Map<String,Object>> audit(@RequestParam(defaultValue="0") @Min(0) int page,
+                                   @RequestParam(defaultValue="25") @Min(1) @Max(100) int size) {
+        return tenants.run(a -> db.queryForList("""
+            select entry,occurred_at,action_name,actor_uuid,subject,previous,current_value from history()
+            where owner_id=? order by occurred_at desc,entry desc limit ? offset ?
+            """,a.org(),size,(long)page*size));
+    }
+
     @GetMapping("/me")
     Tenants.Actor me() { return tenants.run(a -> a); }
 

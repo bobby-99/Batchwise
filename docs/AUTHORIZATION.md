@@ -37,5 +37,11 @@ All business endpoints require bearer authentication. Tenants.run binds the capa
 | deliver | Consumer only, known version and ID required. Canonical tenant from database and unique effect. |
 | start_scenario, demo_account | Owner-only creation, bw_auth alone resolves the two fixed demo roles. |
 | is_demo, reset_demo | Active scenario membership, explicit buyer or seller on reset. Revokes only those sessions. |
+| open_challenge | bw_auth only. Fixed fake data, advisory lock and lifetime limit. No direct application grants on challenge_run. |
+| compatible | Internal directory and order validation. Challenge pharmacies may order only from the supplier assigned to their run. |
+| limit_examples | Trigger only. Charges session, refresh and audit inserts to the owning example under a row lock. |
+| history | bw_app only. Filters by tenant() before projecting change metadata. Raw audit JSON stays private. |
+
+GET /audit requires an authenticated account and applies a second organisation predicate in the service. GET /auth/features exposes a boolean. POST /auth/challenge requires CSRF and demo mode and permits eight starts per minute per address. It issues no refresh cookie. The Pages Function forwards only selected headers, requires a matching Origin on POST and overwrites visitor identity using the edge address. Configure PROXY_SECRET on both ends before public use. With it set, direct requests cannot select another bucket. Untrusted demo traffic is refused and direct login uses the connection peer. Limits reset at restart and apply per instance.
 
 V11 restricts updates to pending request keys, removes public execution of legacy trigger helpers, prevents arbitrary intake ledger attribution and makes acknowledgement retries side-effect free. Treat migration and authentication credentials as privileged. The consumer and publisher have separate logins and no business table access. Demo data is shared by demo visitors. Reset archives the old pair and old records continue to consume storage.

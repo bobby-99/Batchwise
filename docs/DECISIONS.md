@@ -1,5 +1,17 @@
 # Batchwise decisions
 
+## Reservation
+
+Two buyers can both see the last pack before either commits. Submit locks eligible lots in product, expiry and ID order and reserves the entire basket atomically. A hot lot makes other buyers wait. The lastFifty test starts 100 buyers against 50 units and reconciles the resulting balance.
+
+## Retries
+
+A dropped response after commit leaves the browser uncertain. A unique organisation and request key serialises concurrent attempts. The stored command fingerprint prevents a key from being reused for different content. Keeping the original result consumes space. The retries test checks duplicate and conflicting submissions.
+
+## Tenant isolation
+
+A guessed order ID must reveal nothing about a different pharmacy. Services check the participant and PostgreSQL enforces row policies with a transaction-local capability. Cross-organisation operations need narrowly scoped owner functions. The foreignCommandsDeniedInSql test uses the actual restricted role.
+
 ## Partial fulfilment
 
 Two packers can read the same remaining quantity. Independent decrements could ship more units than the customer reserved. Lock the order first, then its remaining source lots in product, expiry and UUID order. Require a positive quantity per distinct allocated lot. Update allocation.shipped, immutable shipment lines, ledger and state together. A single order serialises packers, and the outstanding quantity after first dispatch needs explicit closure. The concurrentDispatch test races eight requests for three units against eight held units and checks that closure frees the final two.

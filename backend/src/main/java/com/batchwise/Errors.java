@@ -13,6 +13,8 @@ class Errors {
 
     @ExceptionHandler(DataAccessException.class)
     ProblemDetail database(DataAccessException e) {
+        if (e.getMostSpecificCause() instanceof SQLException cause && "BW429".equals(cause.getSQLState()))
+            return ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS,"Example storage limit reached.");
         if (e.getMostSpecificCause() instanceof SQLException sql &&
            ("BW409".equals(sql.getSQLState()) || sql.getSQLState().startsWith("23")))
             return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT,"Request conflicts with current data or stock.");

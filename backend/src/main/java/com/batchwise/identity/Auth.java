@@ -28,12 +28,14 @@ class Auth {
     private final TransactionTemplate tx;
     private final JwtEncoder encoder;
     private final boolean secure;
+    private final VisitorLimits limits;
     private final BCryptPasswordEncoder bcrypt = new BCryptPasswordEncoder(12);
     private final SecureRandom random = new SecureRandom();
     private final String dummy = bcrypt.encode(UUID.randomUUID().toString());
 
     Auth(@Value("${DB_URL}") String url, @Value("${AUTH_PASSWORD}") String password,
-         @Value("${COOKIE_SECURE:true}") boolean secure, JwtEncoder encoder) {
+         @Value("${COOKIE_SECURE:true}") boolean secure, JwtEncoder encoder, VisitorLimits limits) {
+        this.limits=limits;
         var config = new HikariConfig();
         config.setJdbcUrl(url);
         config.setUsername("bw_auth");
@@ -58,17 +60,34 @@ class Auth {
 
     @Value("${DEMO_ENABLED:false}")
     private boolean demoEnabled;
-    private long window;
-    private int attempts;
-
-    synchronized void allowDemo() {
+    void allowDemo() {
         if(!demoEnabled) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        long now=System.nanoTime();
-        if(window==0 || now-window>=60_000_000_000L) {
-            window=now;
-            attempts=0;
-        }
-        if(++attempts>20) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
+        limits.check("demo",20);
+    }
+
+    @GetMapping("/features")
+    Map<String,Boolean> features() {
+        return Map.of("demo",demoEnabled);
+    }
+
+    record Run(UUID sellerId,String seller,String buyer,String other) {}
+
+    @PostMapping("/challenge")
+    Run challenge() {
+        if(!demoEnabled) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        limits.check("challenge",8);
+        return tx.execute(status -> {
+            var row=db.queryForMap("select * from open_challenge()");
+            return new Run((UUID)row.get("supplier_id"),temporary((UUID)row.get("seller_user")),
+                temporary((UUID)row.get("buyer_user")),temporary((UUID)row.get("other_user")));
+        });
+    }
+
+    private String temporary(UUID user) {
+        String cap=secret();
+        db.update("insert into session_family(id,account_id,capability,deadline) values(?,?,?,now()+interval '5 minutes')",
+            UUID.randomUUID(),user,digest(cap));
+        return access(user,cap).accessToken();
     }
 
     enum Role { BUYER, SELLER }
@@ -82,6 +101,7 @@ class Auth {
 
     @PostMapping("/login")
     ResponseEntity<Access> login(@Valid @RequestBody Login login) {
+        limits.check("login",30);
         var users = db.queryForList("select id,password_hash from account where email=?", login.email());
         String hash = users.isEmpty() ? dummy : (String) users.getFirst().get("password_hash");
         if (login.password().getBytes(StandardCharsets.UTF_8).length > 72 ||
@@ -128,12 +148,16 @@ class Auth {
             db.update("update session_family set capability=?,access_until=now()+interval '5 minutes' where id=?",digest(cap),family);
         }
         db.update("insert into refresh_token(digest,family) values(?,?)",digest(refresh),family);
+        return ResponseEntity.ok().header("Set-Cookie",cookie(refresh,604800)).body(access(user,cap));
+    }
+
+    private Access access(UUID user,String cap) {
         var now = Instant.now();
         var claims = JwtClaimsSet.builder().subject(user.toString()).issuedAt(now)
             .expiresAt(now.plusSeconds(300)).claim("cap",cap).build();
         var header = JwsHeader.with(MacAlgorithm.HS256).build();
         String jwt = encoder.encode(JwtEncoderParameters.from(header,claims)).getTokenValue();
-        return ResponseEntity.ok().header("Set-Cookie",cookie(refresh,604800)).body(new Access(jwt));
+        return new Access(jwt);
     }
 
     private String cookie(String value,int age) {

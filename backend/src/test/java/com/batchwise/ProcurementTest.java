@@ -308,8 +308,8 @@ class ProcurementTest {
     @Test void functionAndTableGrants() {
         Map<String,Set<String>> permissions=Map.of(
             "bw_app",Set.of("identity_info","tenant","directory","receive","mark","reserve","finish",
-                "expire_one","dispatch","confirm_receipt","acknowledge","recall_flag","is_demo","reset_demo"),
-            "bw_auth",Set.of("demo_account"),
+                "expire_one","dispatch","confirm_receipt","acknowledge","recall_flag","is_demo","reset_demo","history"),
+            "bw_auth",Set.of("demo_account","open_challenge"),
             "bw_publisher",Set.of("confirmed","claim_events","lag_seconds"),
             "bw_consumer",Set.of("deliver"));
         for(var role:permissions.entrySet()) {
@@ -356,6 +356,24 @@ class ProcurementTest {
         }
         assertEquals(2,count("select reserved from batch where id=?",batch));
         assertEquals(0,count("select count(*) from batch where source_batch_id=?",batch));
+    }
+
+    @Test void isolatedRuns() throws Exception {
+        var first=expect(200,auth("challenge","",""));
+        var next=expect(200,auth("challenge","",""));
+        var sku=UUID.fromString("facade00-0000-4000-8000-000000000001");
+        String payload=body(sku,5).replace(seller.toString(),field(first,"sellerId"));
+        expect(409,api(field(next,"buyer"),"/orders","cross",payload));
+        expect(409,api(buy,"/orders","foreign-run",payload));
+        String id=field(expect(200,api(field(first,"buyer"),"/orders","own",payload)),"id");
+        expect(404,api(field(first,"other"),"/orders/"+id,null,null));
+        expect(404,api(field(next,"seller"),"/orders/"+id,null,null));
+        assertTrue(expect(200,api(field(first,"buyer"),"/audit",null,null)).contains(id));
+        assertFalse(expect(200,api(field(next,"buyer"),"/audit",null,null)).contains(id));
+        expect(401,send(request("/audit")));
+        admin.update("update challenge_run set writes=150 where supplier=?",UUID.fromString(field(first,"sellerId")));
+        expect(429,api(field(first,"buyer"),"/orders","limit",payload));
+        assertEquals(5,count("select reserved from batch where owner_id=?",UUID.fromString(field(first,"sellerId"))));
     }
 
     @Test void lastFifty() throws Exception {

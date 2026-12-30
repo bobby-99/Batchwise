@@ -255,6 +255,36 @@ paths:
       responses:
         '204': {description: Reset complete}
         default: {$ref: '#/components/responses/Problem'}
+  /auth/features:
+    get:
+      security: []
+      responses:
+        '200':
+          description: Public feature availability
+          content:
+            application/json:
+              schema: {type: object, required: [demo], properties: {demo: {type: boolean}}}
+  /auth/challenge:
+    post:
+      security: []
+      parameters: [{$ref: '#/components/parameters/csrf'}]
+      responses:
+        '200':
+          description: New isolated scenario with three five-minute access tokens
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Run'}
+        default: {$ref: '#/components/responses/Problem'}
+  /audit:
+    get:
+      parameters: [{$ref: '#/components/parameters/page'}, {$ref: '#/components/parameters/size'}]
+      responses:
+        '200':
+          description: Organisation history without raw snapshots
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Audit'}}
+        default: {$ref: '#/components/responses/Problem'}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -284,6 +314,25 @@ components:
               instance: {type: string}
               type: {type: string}
   schemas:
+    Run:
+      type: object
+      required: [sellerId, seller, buyer, other]
+      properties:
+        sellerId: {type: string, format: uuid}
+        seller: {type: string}
+        buyer: {type: string}
+        other: {type: string}
+    Audit:
+      type: object
+      required: [entry, occurred_at, action_name, subject]
+      properties:
+        entry: {type: integer}
+        occurred_at: {type: string, format: date-time}
+        actor_uuid: {type: [string, 'null'], format: uuid}
+        action_name: {type: string}
+        subject: {type: string}
+        previous: {type: [string, 'null']}
+        current_value: {type: [string, 'null']}
     Id:
       type: object
       required: [id]
@@ -425,6 +474,7 @@ components:
         units: {type: integer, format: int64}
     Trace:
       type: object
+      required: [batch_id, recipient, seller_org_id, shipped, in_transit, received]
       properties:
         batch_id: {type: string, format: uuid}
         recipient: {type: string, format: uuid}
@@ -435,6 +485,7 @@ components:
         received: {type: integer, format: int64}
     Notification:
       type: object
+      required: [event_id, subject, kind, created]
       properties:
         event_id: {type: string, format: uuid}
         subject: {type: string, format: uuid}

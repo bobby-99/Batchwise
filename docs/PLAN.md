@@ -51,3 +51,9 @@ Use separate migration, authentication and request credentials. Request role pas
 The shipment order index supports history. The reverse shipment-line index locates recall recipients. The source and owner constraint serialises accumulated pharmacy receipts. Partial indexes cover expiry risk and unpublished work. The tenant inbox index supports descending time pagination. Domain triggers capture before and after JSON for business rows. Background operations have a null actor. Authentication credentials are excluded.
 
 See [decisions and replay](DECISIONS.md), [authorisation review](AUTHORIZATION.md) and [local measurements](LOAD.md).
+
+## Browser and reviewer runs
+
+The public landing, order and trace examples are labelled fixtures. Signed-in screens and the four checks use real HTTP calls through a same-origin Pages Function. No background polling. The workspace caches reads for 30 seconds, refreshes on command success and provides manual refresh. Access tokens stay in memory. Tabs coordinate cookie mutations with Web Locks. A page reload needs the original actor ID in session storage and a successful cookie rotation.
+
+GET /audit pages a limited change projection using audit_history for organisation, descending time and ID. GET /auth/features advertises the demo flag. POST /auth/challenge creates one challenge_run with a distinct distributor and two pharmacies, one lot and three five-minute credentials. Each run has independent stock. At 200 runs or 150 counted writes per run the system refuses further work. The shared practice pair is separate and capped at 100 scenarios with 600 counted writes per pair. These are lifetime limits on retained examples. Retire the isolated demo database when exhausted. No scheduled deletion of audit records.
