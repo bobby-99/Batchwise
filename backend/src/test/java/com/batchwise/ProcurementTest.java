@@ -263,6 +263,23 @@ class ProcurementTest {
         }
     }
 
+    @Test void visibility() throws Exception {
+        UUID batch=lot(product(),1,"ACTIVE",5);
+        var response=api(sell,"/expiry-risk?size=100",null,null);
+        assertTrue(expect(200,response).contains(batch.toString()));
+        assertTrue(response.headers().firstValue("X-Correlation-ID").isPresent());
+        assertEquals("[]",expect(200,api(stranger,"/expiry-risk",null,null)));
+        expect(200,api(sell,"/batches/"+batch+"/QUARANTINED",null,""));
+        assertEquals(1,count("""
+            select count(*) from audit_log where after_row->>'id'=? and org_id=? and actor_id is not null
+            and before_row->>'status'='ACTIVE' and after_row->>'status'='QUARANTINED'
+            """,batch.toString(),seller));
+        for(String role:List.of("bw_app","bw_auth","bw_consumer","bw_publisher"))
+            for(String table:List.of("audit_log","outbox"))
+                assertFalse(admin.queryForObject("select has_table_privilege(?,?,'select,insert,update,delete')",
+                    Boolean.class,role,table));
+    }
+
     @Test void lastFifty() throws Exception {
         UUID sku=product(),id=lot(sku,2,"ACTIVE",50);
         var results=race(100,i->"race"+i,body(sku,1));
@@ -391,6 +408,7 @@ class ProcurementTest {
     @Test void lateFailureRollsBackEveryWrite() throws Exception {
         UUID sku=product(),lot=lot(sku,5,"ACTIVE",2);
         long before=count("select count(*) from purchase_order");
+        long audits=count("select count(*) from audit_log");
         long events=count("select count(*) from outbox");
         admin.execute("""
             create function fail_after_reservation() returns trigger language plpgsql as $$
@@ -401,6 +419,7 @@ class ProcurementTest {
         try {
             expect(500,api(buy,"/orders","inject",body(sku,2)));
             assertEquals(before,count("select count(*) from purchase_order"));
+            assertEquals(audits,count("select count(*) from audit_log"));
             assertEquals(events,count("select count(*) from outbox"));
             assertEquals(0,count("select count(*) from order_line where product_id=?",sku));
             assertEquals(0,count("select count(*) from allocation where batch_id=?",lot));

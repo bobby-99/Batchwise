@@ -39,6 +39,17 @@ class Inventory {
         });
     }
 
+    @GetMapping("/expiry-risk")
+    List<Map<String,Object>> risk(@RequestParam(defaultValue="30") @Min(0) @Max(365) int days,
+                                  @RequestParam(defaultValue="0") @Min(0) int page,
+                                  @RequestParam(defaultValue="25") @Min(1) @Max(100) int size) {
+        return tenants.run(a -> db.queryForList("""
+            select id,product_id,number,expiry::text,status,on_hand,reserved,source_batch_id
+            from batch where owner_id=? and on_hand>0 and expiry<=(now() at time zone 'Asia/Kolkata')::date+?
+            order by batch.expiry,id limit ? offset ?
+            """,a.org(),days,size,(long)page*size));
+    }
+
     @GetMapping("/recalls")
     List<Map<String,Object>> trace(@RequestParam(defaultValue="0") @Min(0) int page,
                                    @RequestParam(defaultValue="25") @Min(1) @Max(100) int size) {

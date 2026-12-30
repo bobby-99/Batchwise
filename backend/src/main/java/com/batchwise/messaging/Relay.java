@@ -37,6 +37,15 @@ public class Relay {
         factory.setConnectionTimeout(5000);
     }
 
+    private volatile long deadLetters;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void metrics(io.micrometer.core.instrument.MeterRegistry registry) {
+        registry.gauge("batchwise.dead.letters",this,r -> r.deadLetters);
+        registry.gauge("batchwise.outbox.lag.seconds",publisher,
+            db -> db.queryForObject("select lag_seconds()",Long.class));
+    }
+
     private void connect() throws Exception {
         if(connection!=null && connection.isOpen() && sender.isOpen() && listener.isOpen()) return;
         close();
@@ -57,6 +66,7 @@ public class Relay {
     public synchronized void tick() {
         try {
             connect();
+            deadLetters=sender.messageCount(DEAD);
             for(var row:publisher.queryForList("select * from claim_events()")) {
                 UUID id=(UUID)row.get("event_id");
                 String envelope=row.get("event_version")+":"+id;
