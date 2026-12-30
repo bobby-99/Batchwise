@@ -1,0 +1,314 @@
+openapi: 3.1.0
+info:
+  title: Batchwise
+  version: 1.0.0
+  description: Same-origin API. Keep the CSRF cookie and send the masked token in X-XSRF-TOKEN on auth POST requests. Refresh rotates both credentials.
+security: [{bearer: []}]
+paths:
+  /actuator/health:
+    get:
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+        default: {$ref: '#/components/responses/Problem'}
+  /auth/csrf:
+    get:
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Csrf'}
+        default: {$ref: '#/components/responses/Problem'}
+  /auth/login:
+    post:
+      security: []
+      parameters: [{$ref: '#/components/parameters/csrf'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Login'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Access'}
+        default: {$ref: '#/components/responses/Problem'}
+  /auth/refresh:
+    post:
+      security: []
+      parameters: [{$ref: '#/components/parameters/csrf'}, {$ref: '#/components/parameters/refresh'}]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Access'}
+        default: {$ref: '#/components/responses/Problem'}
+  /auth/logout:
+    post:
+      security: []
+      parameters: [{$ref: '#/components/parameters/csrf'}, {$ref: '#/components/parameters/refresh'}]
+      responses:
+        '204': {description: Logged out}
+        default: {$ref: '#/components/responses/Problem'}
+  /me:
+    get:
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Actor'}
+        default: {$ref: '#/components/responses/Problem'}
+  /products:
+    get:
+      parameters: [{$ref: '#/components/parameters/page'}, {$ref: '#/components/parameters/size'}]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Named'}}
+        default: {$ref: '#/components/responses/Problem'}
+  /distributors:
+    get:
+      parameters: [{$ref: '#/components/parameters/page'}, {$ref: '#/components/parameters/size'}]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Named'}}
+        default: {$ref: '#/components/responses/Problem'}
+  /batches:
+    get:
+      parameters: [{$ref: '#/components/parameters/page'}, {$ref: '#/components/parameters/size'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Receipt'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Lot'}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Receipt'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Id'}
+        default: {$ref: '#/components/responses/Problem'}
+  /batches/{id}/{status}:
+    post:
+      parameters: [{$ref: '#/components/parameters/id'}, {$ref: '#/components/parameters/status'}]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Id'}
+        default: {$ref: '#/components/responses/Problem'}
+  /orders:
+    get:
+      parameters: [{$ref: '#/components/parameters/page'}, {$ref: '#/components/parameters/size'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Submit'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Order'}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      parameters: [{$ref: '#/components/parameters/key'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Submit'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Result'}
+        default: {$ref: '#/components/responses/Problem'}
+  /orders/{id}:
+    get:
+      parameters: [{$ref: '#/components/parameters/id'}]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Detail'}
+        default: {$ref: '#/components/responses/Problem'}
+  /orders/{id}/{action}:
+    post:
+      parameters: [{$ref: '#/components/parameters/id'}, {$ref: '#/components/parameters/action'}, {$ref: '#/components/parameters/key'}]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Result'}
+        default: {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    page: {in: query, name: page, schema: {type: integer, minimum: 0, default: 0}}
+    size: {in: query, name: size, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+    id: {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    status: {in: path, name: status, required: true, schema: {type: string, enum: [ACTIVE, QUARANTINED, RECALLED]}}
+    action: {in: path, name: action, required: true, schema: {type: string, enum: [ship, reject, cancel]}}
+    key: {in: header, name: Idempotency-Key, required: true, schema: {type: string, pattern: '^[!-~]{1,128}$'}}
+    csrf: {in: header, name: X-XSRF-TOKEN, required: true, schema: {type: string}}
+    refresh: {in: cookie, name: refresh, required: true, schema: {type: string}}
+  responses:
+    Problem:
+      description: Invalid input (400), unauthenticated (401), forbidden (403), hidden or missing (404), conflict (409) or server error (500).
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            properties:
+              title: {type: string}
+              status: {type: integer}
+              detail: {type: string}
+              instance: {type: string}
+              type: {type: string}
+  schemas:
+    Id:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string, format: uuid}
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string}
+    Csrf:
+      type: object
+      required: [token]
+      properties:
+        token: {type: string}
+    Access:
+      type: object
+      required: [accessToken]
+      properties:
+        accessToken: {type: string}
+    Login:
+      type: object
+      required: [email, password]
+      properties:
+        email: {type: string, format: email}
+        password: {type: string, format: password, maxLength: 72}
+    Actor:
+      type: object
+      required: [user, org, permission, kind]
+      properties:
+        user: {type: string, format: uuid}
+        org: {type: string, format: uuid}
+        permission: {type: string}
+        kind: {type: string}
+    Named:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+    Lot:
+      type: object
+      required: [id, product_id, number, expiry, status, on_hand, reserved]
+      properties:
+        id: {type: string, format: uuid}
+        product_id: {type: string, format: uuid}
+        number: {type: string}
+        expiry: {type: string, format: date}
+        status: {type: string}
+        on_hand: {type: integer, format: int64, minimum: 0}
+        reserved: {type: integer, format: int64, minimum: 0}
+    Receipt:
+      type: object
+      required: [productId, number, expiry, units]
+      properties:
+        productId: {type: string, format: uuid}
+        number: {type: string, minLength: 1, maxLength: 80}
+        expiry: {type: string, format: date}
+        units: {type: integer, format: int64, minimum: 1}
+    Line:
+      type: object
+      required: [productId, units]
+      properties:
+        productId: {type: string, format: uuid}
+        units: {type: integer, format: int64, minimum: 1}
+    Submit:
+      type: object
+      required: [sellerId, lines]
+      properties:
+        sellerId: {type: string, format: uuid}
+        lines: {type: array, minItems: 1, maxItems: 100, items: {$ref: '#/components/schemas/Line'}}
+    Result:
+      type: object
+      required: [id, state]
+      properties:
+        id: {type: string, format: uuid}
+        state: {type: string}
+    Order:
+      type: object
+      required: [id, buyer_org_id, seller_org_id, state, created, deadline]
+      properties:
+        id: {type: string, format: uuid}
+        buyer_org_id: {type: string, format: uuid}
+        seller_org_id: {type: string, format: uuid}
+        state: {type: string, enum: [RESERVED, CANCELLED, EXPIRED, REJECTED, SHIPPED]}
+        created: {type: string, format: date-time}
+        deadline: {type: string, format: date-time}
+    OrderLine:
+      type: object
+      required: [product_id, units]
+      properties:
+        product_id: {type: string, format: uuid}
+        units: {type: integer, format: int64, minimum: 1}
+    Allocation:
+      type: object
+      required: [batch_id, units]
+      properties:
+        batch_id: {type: string, format: uuid}
+        units: {type: integer, format: int64, minimum: 1}
+    Detail:
+      type: object
+      required: [id, buyer_org_id, seller_org_id, state, created, deadline, lines]
+      properties:
+        id: {type: string, format: uuid}
+        buyer_org_id: {type: string, format: uuid}
+        seller_org_id: {type: string, format: uuid}
+        state: {type: string, enum: [RESERVED, CANCELLED, EXPIRED, REJECTED, SHIPPED]}
+        created: {type: string, format: date-time}
+        deadline: {type: string, format: date-time}
+        lines: {type: array, items: {$ref: '#/components/schemas/OrderLine'}}
+        allocations: {type: array, items: {$ref: '#/components/schemas/Allocation'}}
