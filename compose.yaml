@@ -1,7 +1,17 @@
 services:
+  broker:
+    image: rabbitmq:4-alpine
+    hostname: batchwise-rabbit
+    environment:
+      RABBITMQ_DEFAULT_USER: worker
+      RABBITMQ_DEFAULT_PASS: ${RABBIT_PASSWORD:?required}
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
   db:
     image: postgres:18-alpine
     environment:
+      PUBLISHER_PASSWORD: ${PUBLISHER_PASSWORD:?required}
+      CONSUMER_PASSWORD: ${CONSUMER_PASSWORD:?required}
       POSTGRES_DB: batchwise
       POSTGRES_PASSWORD: ${MIGRATOR_PASSWORD:?run infra/local.ps1}
       APP_PASSWORD: ${APP_PASSWORD:?required}
@@ -22,6 +32,10 @@ services:
         condition: service_healthy
     ports: ["127.0.0.1:${LOCAL_PORT:-8080}:8080"]
     environment:
+      BROKER_ENABLED: "true"
+      AMQP_URL: amqp://worker:${RABBIT_PASSWORD}@broker:5672
+      PUBLISHER_PASSWORD: ${PUBLISHER_PASSWORD}
+      CONSUMER_PASSWORD: ${CONSUMER_PASSWORD}
       DB_URL: jdbc:postgresql://db:5432/batchwise
       APP_PASSWORD: ${APP_PASSWORD}
       AUTH_PASSWORD: ${AUTH_PASSWORD}
@@ -50,5 +64,6 @@ services:
         done
         exit 1
 volumes:
+  rabbitdata:
   pgdata:
 

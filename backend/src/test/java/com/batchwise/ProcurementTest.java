@@ -33,7 +33,7 @@ class ProcurementTest {
     static void database(DynamicPropertyRegistry props) {
         pg.start();
         admin=new JdbcTemplate(new DriverManagerDataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()));
-        for (String role:List.of("bw_app","bw_auth"))
+        for (String role:List.of("bw_app","bw_auth","bw_consumer","bw_publisher"))
             admin.execute("create role "+role+" login password '"+password+"'");
         props.add("DB_URL",pg::getJdbcUrl);
         props.add("MIGRATOR",pg::getUsername);
@@ -228,6 +228,41 @@ class ProcurementTest {
         assertFalse(expect(200,api(sell,"/recalls",null,null)).equals("[]"));
     }
 
+    @Test void durableNotifications() throws Exception {
+        try(var rabbit=new org.testcontainers.containers.GenericContainer<>("rabbitmq:4-alpine")
+                .withEnv("RABBITMQ_DEFAULT_USER","worker").withEnv("RABBITMQ_DEFAULT_PASS",password)
+                .withExposedPorts(5672).waitingFor(org.testcontainers.containers.wait.strategy.Wait.forListeningPort())) {
+            rabbit.start();
+            String uri="amqp://worker:"+password+"@"+rabbit.getHost()+":"+rabbit.getMappedPort(5672);
+            UUID batch=lot(product(),2,"ACTIVE",3);
+            UUID event=admin.queryForObject("select id from outbox where subject=?",UUID.class,batch);
+            admin.update("update outbox set created=now()-interval '1 day' where id=?",event);
+            assertEquals(0,rabbit.execInContainer("rabbitmqctl","stop_app").getExitCode());
+            var relay=new com.batchwise.messaging.Relay(pg.getJdbcUrl(),password,password,uri);
+            try {
+                relay.tick();
+                assertEquals(1,count("select count(*) from outbox where id=? and published is null",event));
+                assertEquals(0,rabbit.execInContainer("rabbitmqctl","start_app").getExitCode());
+                relay.tick();
+                org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(20)).until(
+                    ()->count("select count(*) from notification where event_id=?",event)==1);
+                assertEquals(1,count("select count(*) from outbox where id=? and published is not null",event));
+                var factory=new com.rabbitmq.client.ConnectionFactory();
+                factory.setUri(uri);
+                try(var conn=factory.newConnection();var channel=conn.createChannel()) {
+                    for(String msg:List.of("1:"+event,"bad"))
+                        channel.basicPublish("",com.batchwise.messaging.Relay.QUEUE,null,msg.getBytes());
+                    org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(20)).until(
+                        ()->channel.messageCount(com.batchwise.messaging.Relay.DEAD)==1);
+                }
+                assertEquals(1,count("select count(*) from notification where event_id=?",event));
+                assertTrue(expect(200,api(sell,"/notifications",null,null)).contains(batch.toString()));
+                assertEquals("[]",expect(200,api(stranger,"/notifications",null,null)));
+                assertFalse(admin.queryForObject("select has_table_privilege('bw_consumer','batch','select')",Boolean.class));
+            } finally { relay.close(); }
+        }
+    }
+
     @Test void lastFifty() throws Exception {
         UUID sku=product(),id=lot(sku,2,"ACTIVE",50);
         var results=race(100,i->"race"+i,body(sku,1));
@@ -299,7 +334,7 @@ class ProcurementTest {
             sql.queryForObject("select set_config('bw.cap',?,true)",String.class,cap);
             assertEquals(other,sql.queryForObject("select tenant()",UUID.class));
             assertFalse(sql.queryForObject("select rolsuper or rolbypassrls from pg_roles where rolname=current_user",Boolean.class));
-            for (String table:List.of("batch","ledger","purchase_order","allocation","order_line","request_key","shipment","shipment_line","recall_recipient"))
+            for (String table:List.of("batch","ledger","purchase_order","allocation","order_line","request_key","shipment","shipment_line","recall_recipient","notification"))
                 assertEquals(0,sql.queryForObject("select count(*) from "+table,Integer.class));
             assertEquals(0,sql.update("update request_key set result='bad' where key='private'"));
             assertThrows(org.springframework.dao.DataAccessException.class,
@@ -356,6 +391,7 @@ class ProcurementTest {
     @Test void lateFailureRollsBackEveryWrite() throws Exception {
         UUID sku=product(),lot=lot(sku,5,"ACTIVE",2);
         long before=count("select count(*) from purchase_order");
+        long events=count("select count(*) from outbox");
         admin.execute("""
             create function fail_after_reservation() returns trigger language plpgsql as $$
             begin raise exception 'injected late failure'; end $$;
@@ -365,6 +401,7 @@ class ProcurementTest {
         try {
             expect(500,api(buy,"/orders","inject",body(sku,2)));
             assertEquals(before,count("select count(*) from purchase_order"));
+            assertEquals(events,count("select count(*) from outbox"));
             assertEquals(0,count("select count(*) from order_line where product_id=?",sku));
             assertEquals(0,count("select count(*) from allocation where batch_id=?",lot));
             assertEquals(0,count("select count(*) from request_key where key='inject'"));
