@@ -191,6 +191,43 @@ class ProcurementTest {
             """,buyer,batch));
     }
 
+    @Test void recallRaces() throws Exception {
+        try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+            for(int i=0;i<12;i++) {
+                UUID sku=product(),batch=lot(sku,7,"ACTIVE",3);
+                String id=field(expect(200,api(buy,"/orders","trace"+i,body(sku,3))),"id");
+                String path="/orders/"+id+"/shipments";
+                String sid=field(expect(200,api(sell,path,"trace"+i,pick(batch,1))),"shipmentId");
+                var gate=new CyclicBarrier(3);
+                var ship=pool.submit(()->{
+                    gate.await();
+                    return api(sell,path,"more"+id,pick(batch,1)).statusCode();
+                });
+                var receive=pool.submit(()->{
+                    gate.await();
+                    return api(buy,path+"/"+sid+"/receive","accept"+id,"");
+                });
+                gate.await();
+                expect(200,api(sell,"/batches/"+batch+"/RECALLED",null,""));
+                expect(200,receive.get());
+                int code=ship.get();
+                assertTrue(code==200||code==409);
+                assertEquals(1,count("select on_hand from batch where source_batch_id=? and status='RECALLED'",batch));
+                assertEquals(1,count("select received from recall_trace where batch_id=? and recipient=?",batch,buyer));
+                assertEquals(code==200?1:0,count("select in_transit from recall_trace where batch_id=?",batch));
+                assertTrue(expect(200,api(buy,"/orders/"+id,null,null)).contains("\"recall_blocked\":true"));
+                String ack="/recalls/"+batch+"/acknowledge";
+                expect(404,api(outsider,ack,null,""));
+                expect(200,api(buy,ack,null,""));
+                assertEquals(1,count("select count(*) from recall_recipient where batch_id=? and acknowledged is not null",batch));
+                expect(200,api(buy,"/orders/"+id+"/cancel","drop"+i,""));
+            }
+        }
+        assertEquals("[]",expect(200,api(outsider,"/recalls",null,null)));
+        assertEquals("[]",expect(200,api(stranger,"/recalls",null,null)));
+        assertFalse(expect(200,api(sell,"/recalls",null,null)).equals("[]"));
+    }
+
     @Test void lastFifty() throws Exception {
         UUID sku=product(),id=lot(sku,2,"ACTIVE",50);
         var results=race(100,i->"race"+i,body(sku,1));
@@ -262,7 +299,7 @@ class ProcurementTest {
             sql.queryForObject("select set_config('bw.cap',?,true)",String.class,cap);
             assertEquals(other,sql.queryForObject("select tenant()",UUID.class));
             assertFalse(sql.queryForObject("select rolsuper or rolbypassrls from pg_roles where rolname=current_user",Boolean.class));
-            for (String table:List.of("batch","ledger","purchase_order","allocation","order_line","request_key","shipment","shipment_line"))
+            for (String table:List.of("batch","ledger","purchase_order","allocation","order_line","request_key","shipment","shipment_line","recall_recipient"))
                 assertEquals(0,sql.queryForObject("select count(*) from "+table,Integer.class));
             assertEquals(0,sql.update("update request_key set result='bad' where key='private'"));
             assertThrows(org.springframework.dao.DataAccessException.class,

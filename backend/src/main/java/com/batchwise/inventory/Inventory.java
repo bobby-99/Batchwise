@@ -39,6 +39,26 @@ class Inventory {
         });
     }
 
+    @GetMapping("/recalls")
+    List<Map<String,Object>> trace(@RequestParam(defaultValue="0") @Min(0) int page,
+                                   @RequestParam(defaultValue="25") @Min(1) @Max(100) int size) {
+        return tenants.run(a -> db.queryForList("""
+            select * from recall_trace where seller_org_id=? or recipient=?
+            order by batch_id,recipient limit ? offset ?
+            """,a.org(),a.org(),size,(long)page*size));
+    }
+
+    @PostMapping("/recalls/{id}/acknowledge")
+    Map<String,UUID> acknowledge(@PathVariable UUID id) {
+        return tenants.run(a -> {
+            a.require("BUYER");
+            if(db.queryForList("select 1 from recall_recipient where recipient=? and batch_id=?",a.org(),id).isEmpty())
+                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
+            db.queryForObject("select acknowledge(?)",Object.class,id);
+            return Map.of("id",id);
+        });
+    }
+
     @PostMapping("/batches")
     Map<String,UUID> receive(@Valid @RequestBody Receipt receipt) {
         return tenants.run(a -> {

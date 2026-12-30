@@ -106,7 +106,7 @@ class Orders {
     }
 
     private static final String VISIBLE="""
-        select id,buyer_org_id,seller_org_id,state,created,deadline from purchase_order
+        select id,buyer_org_id,seller_org_id,state,created,deadline,recall_flag(id) as recall_blocked from purchase_order
         where (buyer_org_id=? or seller_org_id=?)
         """;
 
