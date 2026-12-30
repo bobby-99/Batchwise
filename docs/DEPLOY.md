@@ -1,5 +1,28 @@
 # Run Batchwise
 
+## Interactive browser
+
+From a new checkout use the local steps below with LOCAL_PORT set to 18084 before Compose starts. From frontend run npm ci and npm run build, then
+
+    npx wrangler pages dev dist --ip 127.0.0.1 --port 5178 --binding API_ORIGIN=http://127.0.0.1:18084 --compatibility-date 2026-01-01
+
+Open http://127.0.0.1:5178 and use the seed accounts. For the four checks use a separate disposable Compose project with DEMO_ENABLED=true only on localhost. Stop that project before npm test, which provisions its own stack on the same port.
+
+## Existing hosted installation
+
+1. In [Render Environment](https://dashboard.render.com/web/srv-dcqb4p3l550s73b7ck80/env) keep DB_URL, MIGRATOR, MIGRATOR_PASSWORD, APP_PASSWORD, AUTH_PASSWORD and JWT_KEY unchanged. Keep DEMO_ENABLED=false and secure cookies on. Never put secrets in VITE variables.
+2. In frontend run npm ci, npm run build and npx wrangler login. Approve the Cloudflare account in your browser. Run `npx wrangler pages project create batchwise --production-branch main` once. Select a free project name if necessary and use it consistently below.
+3. Generate a new 64-character random hex value in a password manager. In Cloudflare Dashboard → Workers & Pages → batchwise → Settings → Variables and Secrets → Production → Add, choose Secret, name it PROXY_SECRET and save the value. In Render Environment → Edit add the identical PROXY_SECRET. Save and deploy. The Function defaults to the Batchwise Render HTTPS origin. Leave API_ORIGIN unset. Never configure the production secret on untrusted previews.
+4. From frontend run `npx wrangler pages deploy dist --project-name batchwise --branch main`. This uploads the sibling functions directory as well. Verify /api/actuator/health returns UP, /api/auth/features reports demo false and /api/orders returns 401. After a real idle period time the first request. With a provisioned fake account sign in, reload the workspace and check a successful refresh and a changed HttpOnly cookie scoped to /api/auth using browser developer tools. Never share the cookie. No keep-alive monitor is required.
+5. For message delivery, open [Neon](https://console.neon.tech/) → Batchwise → Connect. Select the production branch, database batchwise, owner role and direct connection. In a local terminal run psql -X -W using the displayed host, user and database flags with SSL verification as below. Enter the owner password at the prompt. In psql run these commands one line at a time. Choose independent random passwords and enter each at the hidden prompts.
+
+       \password bw_publisher
+       \password bw_consumer
+       ALTER ROLE bw_publisher LOGIN;
+       ALTER ROLE bw_consumer LOGIN;
+
+6. In Render Environment → Edit enter the first new password as PUBLISHER_PASSWORD and the second as CONSUMER_PASSWORD. In [CloudAMQP](https://customer.cloudamqp.com/) create a free Little Lemur instance near Render. From its Details copy the TLS URL including vhost into AMQP_URL on Render. Use the amqps scheme. Only then set BROKER_ENABLED=true and save and deploy. Check queue bindings, publisher confirms, inbox delivery and lag. Leave the broker disabled until configured. The outbox persists while disabled.
+
 ## Local development
 
 Use Docker Desktop with Linux containers. From the repository root in PowerShell run
