@@ -1,0 +1,54 @@
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: batchwise
+      POSTGRES_PASSWORD: ${MIGRATOR_PASSWORD:?run infra/local.ps1}
+      APP_PASSWORD: ${APP_PASSWORD:?required}
+      AUTH_PASSWORD: ${AUTH_PASSWORD:?required}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./infra/roles.sql:/docker-entrypoint-initdb.d/roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -h localhost -U postgres -d batchwise"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+  api:
+    build: ./backend
+    mem_limit: 512m
+    depends_on:
+      db:
+        condition: service_healthy
+    ports: ["127.0.0.1:${LOCAL_PORT:-8080}:8080"]
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/batchwise
+      APP_PASSWORD: ${APP_PASSWORD}
+      AUTH_PASSWORD: ${AUTH_PASSWORD}
+      MIGRATOR: postgres
+      MIGRATOR_PASSWORD: ${MIGRATOR_PASSWORD}
+      JWT_KEY: ${JWT_KEY:?required}
+      COOKIE_SECURE: "false"
+  seed:
+    image: postgres:18-alpine
+    depends_on:
+      api:
+        condition: service_started
+    environment:
+      PGPASSWORD: ${MIGRATOR_PASSWORD}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:?required}
+    volumes:
+      - ./infra/seed.sql:/seed.sql:ro
+    entrypoint: ["/bin/sh","-ec"]
+    command:
+      - |
+        for i in $$(seq 1 90); do
+          if psql -h db -U postgres -d batchwise -Atc "select to_regclass('public.allocation') is not null" | grep -qx t; then
+            exec psql -h db -U postgres -d batchwise -v ON_ERROR_STOP=1 -f /seed.sql
+          fi
+          sleep 2
+        done
+        exit 1
+volumes:
+  pgdata:
+

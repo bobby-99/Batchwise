@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: batchwise
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /actuator/health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: DB_URL
+        sync: false
+      - key: MIGRATOR
+        sync: false
+      - key: MIGRATOR_PASSWORD
+        sync: false
+      - key: APP_PASSWORD
+        sync: false
+      - key: AUTH_PASSWORD
+        sync: false
+      - key: JWT_KEY
+        sync: false
