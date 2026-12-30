@@ -1,0 +1,35 @@
+{
+  "name": "batchwise",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "types": "openapi-typescript ../docs/openapi.yaml -o src/api.d.ts",
+    "build": "tsc --noEmit && vite build",
+    "review": "playwright test",
+    "test": "npm run build && node test-stack.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "latest",
+    "@fontsource-variable/source-serif-4": "latest",
+    "@tanstack/react-query": "latest",
+    "lucide-react": "latest",
+    "react": "latest",
+    "react-dom": "latest"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "latest",
+    "@playwright/test": "latest",
+    "@tailwindcss/vite": "latest",
+    "@types/node": "latest",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "@vitejs/plugin-react": "latest",
+    "openapi-typescript": "latest",
+    "prettier": "latest",
+    "tailwindcss": "latest",
+    "typescript": "latest",
+    "vite": "latest",
+    "wrangler": "^4.177.0"
+  }
+}
