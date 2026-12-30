@@ -35,6 +35,7 @@ class ProcurementTest {
         admin=new JdbcTemplate(new DriverManagerDataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()));
         for (String role:List.of("bw_app","bw_auth","bw_consumer","bw_publisher"))
             admin.execute("create role "+role+" login password '"+password+"'");
+        props.add("DEMO_ENABLED",()->"true");
         props.add("DB_URL",pg::getJdbcUrl);
         props.add("MIGRATOR",pg::getUsername);
         props.add("MIGRATOR_PASSWORD",pg::getPassword);
@@ -278,6 +279,28 @@ class ProcurementTest {
             for(String table:List.of("audit_log","outbox"))
                 assertFalse(admin.queryForObject("select has_table_privilege(?,?,'select,insert,update,delete')",
                     Boolean.class,role,table));
+    }
+
+    @Test void demoIsolation() throws Exception {
+        String pharmacy=token(auth("demo/BUYER","",""));
+        String supplier=token(auth("demo/SELLER","",""));
+        String demoSeller=field(expect(200,api(supplier,"/me",null,null)),"org");
+        assertFalse(expect(200,api(pharmacy,"/distributors",null,null)).contains(seller.toString()));
+        assertFalse(expect(200,api(buy,"/distributors",null,null)).contains(demoSeller));
+        UUID sku=product(),batch=lot(sku,5,"ACTIVE",10);
+        expect(409,api(pharmacy,"/orders","escape",body(sku,2)));
+        expect(409,api(supplier,"/batches/"+batch+"/RECALLED",null,""));
+        expect(403,api(buy,"/demo/reset",null,""));
+        String sample=body(UUID.fromString("facade00-0000-4000-8000-000000000001"),1)
+            .replace(seller.toString(),demoSeller);
+        expect(409,api(buy,"/orders","enter",sample));
+        expect(200,api(pharmacy,"/orders","sample",sample));
+        expect(204,api(supplier,"/demo/reset",null,""));
+        expect(401,api(pharmacy,"/me",null,null));
+        assertEquals(10,count("select on_hand from batch where id=? and reserved=0 and status='ACTIVE'",batch));
+        assertFalse(expect(200,api(token(auth("demo/SELLER","","")),"/me",null,null)).contains(demoSeller));
+        for(int i=0;i<16;i++) expect(200,auth("demo/BUYER","",""));
+        expect(429,auth("demo/BUYER","",""));
     }
 
     @Test void lastFifty() throws Exception {

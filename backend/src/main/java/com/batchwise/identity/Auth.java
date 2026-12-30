@@ -56,6 +56,30 @@ class Auth {
         return Map.of("token",token.getToken());
     }
 
+    @Value("${DEMO_ENABLED:false}")
+    private boolean demoEnabled;
+    private long window;
+    private int attempts;
+
+    synchronized void allowDemo() {
+        if(!demoEnabled) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        long now=System.nanoTime();
+        if(window==0 || now-window>=60_000_000_000L) {
+            window=now;
+            attempts=0;
+        }
+        if(++attempts>20) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
+    }
+
+    enum Role { BUYER, SELLER }
+
+    @PostMapping("/demo/{role}")
+    ResponseEntity<Access> demo(@PathVariable Role role) {
+        allowDemo();
+        return tx.execute(s -> issue(UUID.randomUUID(),
+            db.queryForObject("select demo_account(?)",UUID.class,role.name()),true));
+    }
+
     @PostMapping("/login")
     ResponseEntity<Access> login(@Valid @RequestBody Login login) {
         var users = db.queryForList("select id,password_hash from account where email=?", login.email());
